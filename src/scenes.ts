@@ -51,5 +51,19 @@ export const bossDefeat = (level: number, aim: Aim, mini = false): Shot[] => [
   { dur: 1.5, slow: 0.3, to: follow(aim, 0, 0.5, 12), ease: 'out', shake: 0.5 },
   { dur: 2.4, slow: 1, to: follow(aim, 0, 1.5, 20), text: mini ? 'The guardian falls. The gate to the throne grinds open.' : TEXT.win[level] },
 ];
-/** Finale after the last boss (needs the level 3 hook in main.ts + the girl model): slow push-in on the rescue, one caption per line of TEXT.ending. */
-export const ending = (p: P): Shot[] => (TEXT.ending as string[][]).map(([who, text], i) => ({ dur: 3.2, to: { x: p.x + 1.2 - i * 0.2, y: p.y + 1.6, z: 11 - i * 0.6, lx: p.x + 1.2, ly: p.y + 1.2 }, who, text }));
+/** Finale after the last boss: Mira appears, they talk (TEXT.ending), she gets her sword and shows it off. `h` = what to do to Mira / the world at each beat (main.ts fills it in). */
+export type EndHooks = { appear: () => void; wave: () => void; idle: () => void; sword: () => void; slash: () => void; done: () => void };
+export const ending = (vann: P, mira: P, h: EndHooks): Shot[] => {
+  const L = TEXT.ending as string[][], mx = (vann.x + mira.x) / 2, y = vann.y, dir = Math.sign(vann.x - mira.x) || 1;      // dir: which side of Mira Vann stands
+  const two = (z: number, hgt = 2.1): Partial<Pose> => ({ x: mx, y: y + hgt, z, lx: mx, ly: y + 1.3 });
+  const onMira = (z: number): Partial<Pose> => ({ x: mira.x + dir * 1.2, y: y + 1.8, z, lx: mira.x, ly: y + 1.3 });
+  return [
+    { dur: 2.2, from: two(24, 3), to: two(15), ease: 'out', who: L[0][0], text: L[0][1], at: h.appear },
+    { dur: 3.0, to: onMira(9), who: L[1][0], text: L[1][1], at: h.wave },
+    { dur: 2.8, to: two(13), who: L[2][0], text: L[2][1], at: h.idle },
+    { dur: 3.4, to: onMira(8), who: L[3][0], text: L[3][1] },
+    { dur: 2.0, to: two(12, 1.6), ease: 'out', at: h.sword, shake: 0.25 },
+    { dur: 2.4, to: onMira(10), at: h.slash },
+    { dur: 3.6, to: two(17, 2.6), ease: 'inout', who: L[4][0], text: L[4][1], at: h.done },
+  ];
+};

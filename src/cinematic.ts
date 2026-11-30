@@ -4,7 +4,7 @@ import { fx } from './fx';
 // Scenes themselves live in scenes.ts. Usage: cine.play(shots, { start, hp }) - tick(rawDt) every frame - view(gamePose) when placing the camera.
 export interface Pose { x: number; y: number; z: number; lx: number; ly: number }     // camera position + the point it looks at
 export type PoseIn = Partial<Pose> | (() => Partial<Pose>);                           // missing z = 17 (game camera), lx/ly = look straight ahead; a function is re-read every frame (follows a moving boss)
-export interface Shot { dur: number; to: PoseIn; from?: PoseIn; ease?: 'lin' | 'in' | 'out' | 'inout'; text?: string; who?: string; slow?: number; shake?: number }
+export interface Shot { dur: number; to: PoseIn; from?: PoseIn; ease?: 'lin' | 'in' | 'out' | 'inout'; text?: string; who?: string; slow?: number; shake?: number; at?: () => void }   // at = called once when the shot starts (trigger animations, sounds, sparks)
 const BAR = 12;            // letterbox bar height, % of the screen
 const BLEND = 0.7;         // seconds to glide back to the normal game camera when a scene ends
 const TYPE = 45;           // caption typewriter speed, characters per second
@@ -55,7 +55,7 @@ class Cine {
   private begin() {
     const s = this.shots[this.i]; this.t = 0; this.shown = -1; this.tgt = s.slow ?? 1;
     this.from = s.from ? full(typeof s.from === 'function' ? s.from() : s.from) : { ...this.cur };
-    if (s.shake) fx.shake(s.shake);
+    if (s.shake) fx.shake(s.shake); s.at?.();
     const e = this.el!; e.who.textContent = s.who ?? ''; e.txt.textContent = ''; e.cap.style.opacity = s.text || s.who ? '1' : '0';
   }
   private caption(s: Shot) {

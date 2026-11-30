@@ -5,6 +5,7 @@ const qs = new URLSearchParams(location.search), ls = (k: string) => { try { ret
 const want = qs.has('level') ? Number(qs.get('level')) : Number(ls('sky_set').level) || 1;
 export const LEVEL: 1 | 2 | 3 = (qs.has('level') || (ls('sky_stats').unlocked ?? 1) >= want) && want >= 2 ? (want >= 3 ? 3 : 2) : 1;
 export const NIGHT = LEVEL === 2;         // level 2: the glowing night forest
+export const CHAR: 'vann' | 'mira' = qs.get('hero') === 'mira' || (ls('sky_set').char === 'mira' && ls('sky_stats').mira) ? 'mira' : 'vann';   // who you play (Mira is unlocked by finishing level 3; ?hero=mira to test)
 export const SNOW = LEVEL === 3;          // level 3: snow + pink trees (Japan)
 export const MONSTERS = LEVEL >= 2;       // levels 2 and 3 share the enemies: warriors + blue fire phantoms
 interface Theme {

@@ -4,19 +4,28 @@ import { Level } from './level';
 import { inp } from './input';
 import { AnimSprite } from './anim';
 import { Hero3D } from './hero3d';
+import { MiraHero } from './mira3d';
+import { CHAR } from './theme';
 import { HERO } from './sprites';
 const USE3D = new URLSearchParams(location.search).get('hero') !== '2d'; // 3D is the default; /?hero=2d falls back to the sprite hero
 const ASSIST_RANGE = 26, ASSIST_LEVEL = 0.35, ASSIST_TILT = 0.3;     // aim assist: max distance (tiles); 'level' = within ~20 deg of straight ahead; up/down keys pick targets tilted more than ~17 deg above/below
 const G = -42, JUMP = 18, JUMP2 = 16, RUN = 7.5, W = 0.7, H = 1.3;
 export class Bullets {
-  list: { m: THREE.Mesh; vx: number; vy: number; life: number }[] = [];
+  list: { m: THREE.Mesh; vx: number; vy: number; life: number }[] = []; private mat: THREE.MeshBasicMaterial; private slashMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 1.4, 2.4), toneMapped: false });
   constructor(scene: THREE.Scene) {
-    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 3, 0.6), toneMapped: false });
+    const mat = this.mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 3, 0.6), toneMapped: false });
     for (let i = 0; i < 40; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.1, 0.1), mat); m.visible = false; scene.add(m); this.list.push({ m, vx: 0, vy: 0, life: 0 }); }
   }
   spawn(x: number, y: number, dir: number, ang = 0) {            // ang = aim angle in radians, + = up (relative to facing)
     const b = this.list.find(b => b.life <= 0); if (!b) return;
-    b.life = 1.1; b.vx = dir * 24 * Math.cos(ang); b.vy = 24 * Math.sin(ang); b.m.visible = true; b.m.position.set(x, y, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
+    b.life = 1.1; b.vx = dir * 24 * Math.cos(ang); b.vy = 24 * Math.sin(ang); b.m.visible = true; b.m.material = this.mat; b.m.scale.set(1, 1, 1); b.m.position.set(x, y, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
+  }
+  /** Mira's sword swing: two short, wide, slower "blades of air" one after the other, so one swing hits twice (a bullet does 1 damage). Range ~2.4 tiles. */
+  slash(x: number, y: number, dir: number, ang = 0) {
+    for (let i = 0; i < 2; i++) {
+      const b = this.list.find(b => b.life <= 0); if (!b) return; const c = Math.cos(ang), s = Math.sin(ang);
+      b.life = 0.2; b.vx = dir * 12 * c; b.vy = 12 * s; b.m.visible = true; b.m.material = this.slashMat; b.m.scale.set(1.9, 7, 1); b.m.position.set(x + dir * 0.3 * i * c, y + 0.3 * i * s, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
+    }
   }
   update(dt: number, lvl: Level) {
     for (const b of this.list) {
@@ -31,8 +40,8 @@ export class Bullets {
   }
 }
 export class Player {
-  spr: AnimSprite | Hero3D; x = 2; y = 4; vx = 0; vy = 0; ground = false; coyote = 0; buf = 0; air = 1; face = 1; aim = 0; assist = false; targets: { x: number; y: number }[] = []; hp = 5; inv = 0; cd = 0;
-  constructor(scene: THREE.Scene) { this.spr = USE3D ? new Hero3D(scene) : new AnimSprite(HERO, 'hero', scene); }
+  spr: AnimSprite | Hero3D | MiraHero; swing = 0; x = 2; y = 4; vx = 0; vy = 0; ground = false; coyote = 0; buf = 0; air = 1; face = 1; aim = 0; assist = false; targets: { x: number; y: number }[] = []; hp = 5; inv = 0; cd = 0;
+  constructor(scene: THREE.Scene) { this.spr = USE3D ? (CHAR === 'mira' ? new MiraHero(scene) : new Hero3D(scene)) : new AnimSprite(HERO, 'hero', scene); }
   animOnly(dt: number, lvl: Level) {            // game over: keep falling to the floor, always visible, no flicker
     this.vx = 0; this.vy = Math.max(this.vy + G * dt, -28); this.y += this.vy * dt; this.collide(lvl, false);
     this.spr.mesh.visible = true; this.spr.play('death', false); this.spr.update(dt); this.spr.set(this.x, this.y, 0.2, this.face);
@@ -40,7 +49,7 @@ export class Player {
   hurt(dir: number) { if (this.inv > 0) return; this.hp--; this.inv = 1.2; this.vy = 9; this.vx = dir * 8; }
   update(dt: number, lvl: Level, bul: Bullets) {
     this.inv = Math.max(0, this.inv - dt); this.cd -= dt;
-    const target = inp.x * RUN; this.vx += (target - this.vx) * Math.min(1, (this.ground ? 16 : 9) * dt);
+    const target = inp.x * RUN * (this.spr instanceof MiraHero && this.spr.attacking && this.ground ? 0.35 : 1); this.vx += (target - this.vx) * Math.min(1, (this.ground ? 16 : 9) * dt);
     if (inp.x) this.face = inp.x;
     this.coyote = this.ground ? 0.1 : this.coyote - dt; this.buf = inp.jumpDown ? 0.12 : this.buf - dt;
     if (this.ground) this.air = 1;                                                       // one extra jump, refilled on landing
@@ -55,7 +64,12 @@ export class Player {
     this.aim = ay === 0 ? 0 : ay > 0 ? (moving ? Math.PI / 4 : Math.PI / 2) : (moving || this.ground ? -Math.PI / 4 : -Math.PI / 2);
     if (this.assist && (inp.fire || ay !== 0)) { const a = this.assistAim(ay); if (a !== null) this.aim = a; }   // aim assist: the direction you hold picks the target, the assist fine-tunes the angle
     if (this.spr instanceof Hero3D) this.spr.aim = this.aim;
-    if (inp.fire && this.cd <= 0 && (!(this.spr instanceof Hero3D) || this.spr.aimed)) { const mz = this.spr instanceof Hero3D ? this.spr.muzzle() : null; bul.spawn(mz ? mz.x : this.x + this.face * 1.0, mz ? mz.y : this.y + 0.95, this.face, this.aim); this.cd = 0.16; audio.shoot(); }
+    const mira = this.spr instanceof MiraHero ? this.spr : null;              // Mira: the sword instead of the pistol
+    if (mira) {
+      if (inp.fire && this.cd <= 0 && mira.ready) { mira.attack(); this.cd = 0.62; this.swing = mira.hitDelay; }
+      if (this.swing > 0 && (this.swing -= dt) <= 0) { bul.slash(this.x + this.face * 0.5, this.y + 0.95, this.face, this.aim); audio.sfx('slam', 0.35, this.x); }
+    }
+    if (!mira && inp.fire && this.cd <= 0 && (!(this.spr instanceof Hero3D) || this.spr.aimed)) { const mz = this.spr instanceof Hero3D ? this.spr.muzzle() : null; bul.spawn(mz ? mz.x : this.x + this.face * 1.0, mz ? mz.y : this.y + 0.95, this.face, this.aim); this.cd = 0.16; audio.shoot(); }
     const run = Math.abs(this.vx) > 0.8;
     const clip = this.inv > 0.95 ? 'hurt' : !this.ground ? (inp.fire ? 'shootAir' : 'jump') : inp.fire ? (run ? 'shootRun' : 'shootStand') : run ? 'run' : 'idle';
     this.spr.play(clip); this.spr.update(dt); this.spr.set(this.x, this.y, 0.2, this.face);

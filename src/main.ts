@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { makeComposer, GRADE } from './grade';
-import { NIGHT, LEVEL, THEME, SNOW, MONSTERS } from './theme';
+import { NIGHT, LEVEL, THEME, SNOW, MONSTERS, CHAR } from './theme';
 import { Snow } from './snow';
+import { Mira } from './mira3d';
 import { Ambient } from './ambient';
 import { PlantTrap } from './plants';
 import { addDecor } from './decor';
@@ -52,6 +53,20 @@ const stream = <T extends { alive: boolean }>(list: Ent<T>[], vis: (o: T, on: bo
 };
 const boss: BossLike = LEVEL === 2 ? new SkeletonBoss(scene, MAP.bossX, 2, MAP.arenaX) : new Boss3D(scene, MAP.bossX, 2, MAP.arenaX);   // levels 1 and 3: zeromus; level 2: the skeleton with the axe
 const mini: BossLike | null = MAP.mini ? new SkeletonBoss(scene, MAP.mini.bossX, 2, MAP.mini.arenaX) : null;   // level 3: the skeleton again, as a mini-boss before the last checkpoint
+let mira: Mira | null = null, ending = false, endingDone = false;      // level 3 finale: Mira is created when the last arena starts (her files load during the fight)
+/** After Zeromus falls: Mira appears, they talk, she takes her sword. The world keeps running; input and hp are locked by the cinematic. */
+const finale = () => {
+  const right = player.x + 7 < MAP.arenaX + 47, mx = right ? player.x + 7 : player.x - 7, y = player.y, m = mira!; player.face = right ? 1 : -1;
+  const pink = new THREE.Color(3, 0.7, 1.8), gold = new THREE.Color(3, 2.4, 0.8);
+  m.set(mx, y, 0, right ? -1 : 1);
+  cine.play(scenes.ending({ x: player.x, y }, { x: mx, y }, {
+    appear: () => { m.appear(); m.play('idle'); fx.burst(mx, y + 1.2, pink, 50, 6, 3, 6, 1); fx.shake(0.2); },
+    wave: () => m.play('wave'), idle: () => m.play('idle'),
+    sword: () => { m.playSword('swordIdle', { loop: true }); fx.burst(mx, y + 1.3, gold, 60, 7, 3, 6, 1); audio.sfx('boom', 0.5, mx); },
+    slash: () => { m.playSword('slash', { then: 'recoveryA' }); setTimeout(() => { const t = m.tip(); fx.burst(t.x, t.y, gold, 30, 8, 2, 8, 0.5); fx.shake(0.3); }, 520); },
+    done: () => { stats.mira = true; save(); },
+  }), { start: gamePose(), hp: player.hp }).then(() => { endingDone = true; });
+};
 let miniCine = false, miniOpen = false; const fighting = () => (mini && mini.active && !mini.dead ? mini : boss);   // whose health the boss bar shows
 // checkpoint flags. FLAG_SCALE: 1 = pole 3 tiles tall; 0.6 = 60% size
 const FLAG_SCALE = 0.6;
@@ -116,14 +131,15 @@ const clock = new THREE.Clock();
     if (mini && MAP.mini) { score += mini.update(dt, player, bul, lvl, hz);
       if (mini.st === 'defeat' && !miniCine) { miniCine = true; if (cinOn()) cine.play(scenes.bossDefeat(LEVEL, () => mini.aimPoint(), true), { start: gamePose(), hp: player.hp }); }
       if (mini.dead && !miniOpen) { miniOpen = true; lvl.open(MAP.mini.gate); $('boss').style.display = 'none'; say('THE GATE IS OPEN'); audio.sfx('boom', 0.8); fx.shake(0.8); } }
-    if (!boss.active && player.x > MAP.arenaX + 8) { boss.active = true; boss.next(player); $('boss').style.display = 'block'; cpIdx = flags.length + 1; respawn = { x: MAP.arenaX + 10, y: 3 }; sessionStorage.setItem('sky_cp', String(cpIdx));
+    if (!boss.active && player.x > MAP.arenaX + 8) { if (LEVEL === 3 && CHAR !== 'mira' && !mira) mira = new Mira(scene); boss.active = true; boss.next(player); $('boss').style.display = 'block'; cpIdx = flags.length + 1; respawn = { x: MAP.arenaX + 10, y: 3 }; sessionStorage.setItem('sky_cp', String(cpIdx));
       if (cinOn() && !cine.seen('boss' + LEVEL)) { cine.mark('boss' + LEVEL); cine.play(scenes.bossReveal(LEVEL, player, () => boss.aimPoint()), { start: gamePose(), hp: player.hp }); } }
     score += boss.update(dt, player, bul, lvl, hz);
     if (boss.st === 'defeat' && !defeatCine) { defeatCine = true; if (cinOn()) cine.play(scenes.bossDefeat(LEVEL, () => boss.aimPoint()), { start: gamePose(), hp: player.hp }); } hz.update(dt, player, lvl); lvl.update(dt);
     if (cine.on) player.hp = Math.max(player.hp, cine.lockHp);                                                                     // hero can't die during a scene
     if (player.y < -8) { player.hp--; player.x = safe.x - Math.sign(player.vx || 1) * 1.2; player.y = safe.y; player.vy = 0; player.inv = 1.2; }     // fell: back to the last firm ground (not the start)
     if (player.hp <= 0) { over = true; audio.lose(); stats.deaths++; stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = 1.3; }
-    if (boss.dead) { over = true; stats.wins++; if (LEVEL < 3) stats.unlocked = Math.max(stats.unlocked, LEVEL + 1); stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = 1.8; sessionStorage.removeItem('sky_cp'); }
+    if (boss.dead && LEVEL === 3 && mira?.ready && cinOn() && !ending) { ending = true; finale(); }
+    if (boss.dead && !(ending && !endingDone)) { over = true; if (LEVEL === 3) stats.mira = true; stats.wins++; if (LEVEL < 3) stats.unlocked = Math.max(stats.unlocked, LEVEL + 1); stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = ending ? 0.5 : 1.8; sessionStorage.removeItem('sky_cp'); }
   }
   if (over && player.hp <= 0) player.animOnly(dt, lvl);
   if (over && overT > 0 && (overT -= dt) <= 0) menu.open(player.hp <= 0 ? 'over' : 'win', { score, level: LEVEL });
@@ -140,7 +156,7 @@ const clock = new THREE.Clock();
   const v = cine.view(gamePose());
   if (v) { cam.position.set(v.x + sh.x, v.y + sh.y, v.z); cam.lookAt(v.lx + sh.x, v.ly + sh.y, 0); }
   else { cam.position.set(camX + sh.x, camY + sh.y, 17); cam.lookAt(camX + sh.x, camY - 0.5 + sh.y, 0); }
-  amb?.update(dt, player.x, player.y, camX, camY); snow?.update(dt, camX, camY);
+  amb?.update(dt, player.x, player.y, camX, camY); snow?.update(dt, camX, camY); if (!paused) mira?.update(dt);
   { const sy = Math.max(4, camY - 1); sun.position.set(player.x + 12, sy + 20, 14); sun.target.position.set(player.x, sy, 0); }   // the sun (and its shadows) follow the camera up the tiers
   comp.render(dt);
 })();
