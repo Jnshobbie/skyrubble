@@ -6,25 +6,27 @@ import { AnimSprite } from './anim';
 import { Hero3D } from './hero3d';
 import { MiraHero } from './mira3d';
 import { CHAR } from './theme';
+import { fx } from './fx';
 import { HERO } from './sprites';
 const USE3D = new URLSearchParams(location.search).get('hero') !== '2d'; // 3D is the default; /?hero=2d falls back to the sprite hero
 const ASSIST_RANGE = 26, ASSIST_LEVEL = 0.35, ASSIST_TILT = 0.3;     // aim assist: max distance (tiles); 'level' = within ~20 deg of straight ahead; up/down keys pick targets tilted more than ~17 deg above/below
 const G = -42, JUMP = 18, JUMP2 = 16, RUN = 7.5, W = 0.7, H = 1.3;
 export class Bullets {
-  list: { m: THREE.Mesh; vx: number; vy: number; life: number }[] = []; private mat: THREE.MeshBasicMaterial; private slashMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 1.4, 2.4), toneMapped: false });
+  list: { m: THREE.Mesh; vx: number; vy: number; life: number; skin?: number }[] = []; impacts: { x: number; y: number; skin: number }[] = []; private mat: THREE.MeshBasicMaterial;   // impacts: where sword hits landed (Mira's arc effects play there)
   constructor(scene: THREE.Scene) {
     const mat = this.mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 3, 0.6), toneMapped: false });
     for (let i = 0; i < 40; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.1, 0.1), mat); m.visible = false; scene.add(m); this.list.push({ m, vx: 0, vy: 0, life: 0 }); }
   }
   spawn(x: number, y: number, dir: number, ang = 0) {            // ang = aim angle in radians, + = up (relative to facing)
     const b = this.list.find(b => b.life <= 0); if (!b) return;
-    b.life = 1.1; b.vx = dir * 24 * Math.cos(ang); b.vy = 24 * Math.sin(ang); b.m.visible = true; b.m.material = this.mat; b.m.scale.set(1, 1, 1); b.m.position.set(x, y, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
+    b.life = 1.1; b.vx = dir * 24 * Math.cos(ang); b.vy = 24 * Math.sin(ang); b.m.visible = true; b.m.material = this.mat; b.m.scale.set(1, 1, 1); b.skin = undefined; b.m.position.set(x, y, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
   }
-  /** Mira's sword swing: two short, wide, slower "blades of air" one after the other, so one swing hits twice (a bullet does 1 damage). Range ~2.4 tiles. */
-  slash(x: number, y: number, dir: number, ang = 0) {
-    for (let i = 0; i < 2; i++) {
-      const b = this.list.find(b => b.life <= 0); if (!b) return; const c = Math.cos(ang), s = Math.sin(ang);
-      b.life = 0.2; b.vx = dir * 12 * c; b.vy = 12 * s; b.m.visible = true; b.m.material = this.slashMat; b.m.scale.set(1.9, 7, 1); b.m.position.set(x + dir * 0.3 * i * c, y + 0.3 * i * s, 0); b.m.rotation.z = Math.atan2(b.vy, b.vx);
+  /** Mira's sword hit: `n` invisible hit-points (one damage each, they hit one after the other) sent out `reach` tiles in front of her in 0.2 s; the visible part is slashfx.ts. */
+  slash(x: number, y: number, dir: number, ang = 0, n = 2, reach = 2.4, skin = 0) {
+    const sp = reach / 0.2, c = Math.cos(ang), s = Math.sin(ang);
+    for (let i = 0; i < n; i++) {
+      const b = this.list.find(b => b.life <= 0); if (!b) return;
+      b.life = 0.2; b.skin = skin; b.vx = dir * sp * c; b.vy = sp * s; b.m.visible = false; b.m.position.set(x + dir * 0.25 * i * c, y + 0.25 * i * s, 0);
     }
   }
   update(dt: number, lvl: Level) {
@@ -35,12 +37,12 @@ export class Bullets {
     }
   }
   hit(x: number, y: number, r: number) {
-    for (const b of this.list) if (b.life > 0 && Math.hypot(b.m.position.x - x, b.m.position.y - y) < r) { b.life = 0; b.m.visible = false; return true; }
+    for (const b of this.list) if (b.life > 0 && Math.hypot(b.m.position.x - x, b.m.position.y - y) < r) { b.life = 0; b.m.visible = false; if (b.skin !== undefined) this.impacts.push({ x, y, skin: b.skin }); return true; }
     return false;
   }
 }
 export class Player {
-  spr: AnimSprite | Hero3D | MiraHero; swing = 0; x = 2; y = 4; vx = 0; vy = 0; ground = false; coyote = 0; buf = 0; air = 1; face = 1; aim = 0; assist = false; targets: { x: number; y: number }[] = []; hp = 5; inv = 0; cd = 0;
+  spr: AnimSprite | Hero3D | MiraHero; x = 2; y = 4; vx = 0; vy = 0; ground = false; coyote = 0; buf = 0; air = 1; face = 1; aim = 0; assist = false; targets: { x: number; y: number }[] = []; hp = 5; inv = 0; cd = 0;
   constructor(scene: THREE.Scene) { this.spr = USE3D ? (CHAR === 'mira' ? new MiraHero(scene) : new Hero3D(scene)) : new AnimSprite(HERO, 'hero', scene); }
   animOnly(dt: number, lvl: Level) {            // game over: keep falling to the floor, always visible, no flicker
     this.vx = 0; this.vy = Math.max(this.vy + G * dt, -28); this.y += this.vy * dt; this.collide(lvl, false);
@@ -66,8 +68,10 @@ export class Player {
     if (this.spr instanceof Hero3D) this.spr.aim = this.aim;
     const mira = this.spr instanceof MiraHero ? this.spr : null;              // Mira: the sword instead of the pistol
     if (mira) {
-      if (inp.fire && this.cd <= 0 && mira.ready) { mira.attack(); this.cd = 0.62; this.swing = mira.hitDelay; }
-      if (this.swing > 0 && (this.swing -= dt) <= 0) { bul.slash(this.x + this.face * 0.5, this.y + 0.95, this.face, this.aim); audio.sfx('slam', 0.35, this.x); }
+      for (const i of bul.impacts.splice(0)) mira.impact(i.x, i.y, this.face, i.skin);                // arc effects on whatever the blade just hit
+      mira.drive(dt, inp.fire, this.ground, Math.abs(this.vx) > 5.5);
+      for (const h of mira.takeHits()) { bul.slash(this.x + this.face * 0.5, this.y + 0.95, this.face, this.aim, h.n, h.reach, h.skin); audio.sfx('slam', h.n > 2 ? 0.5 : 0.3, this.x); if (h.shake) fx.shake(h.shake, this.x); }
+      if (mira.lunge) this.vx = this.face * mira.lunge;                                // dash slash: lunge forward
     }
     if (!mira && inp.fire && this.cd <= 0 && (!(this.spr instanceof Hero3D) || this.spr.aimed)) { const mz = this.spr instanceof Hero3D ? this.spr.muzzle() : null; bul.spawn(mz ? mz.x : this.x + this.face * 1.0, mz ? mz.y : this.y + 0.95, this.face, this.aim); this.cd = 0.16; audio.shoot(); }
     const run = Math.abs(this.vx) > 0.8;

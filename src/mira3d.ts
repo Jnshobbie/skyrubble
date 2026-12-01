@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Retarget, bake, MANNEQUIN, MIXAMO } from './retarget';
+import { SlashFx, SKIN } from './slashfx';
+import { fx } from './fx';
 // Mira = the girl you rescue (public/models/sakura_recolored.glb: 19-bone rig, T-pose, faces +z, ~1.9 tall, own clips idle / walk / run / wave).
 // The sword clips (public/models/sword_anims.glb) were made on another skeleton, so they are RETARGETED onto her (see retarget.ts) while she is in sword mode.
 // The sword (public/models/stylized_sword.glb) follows the mannequin's right hand, so it always sits in the grip of the animation whatever Mira's hand twist is.
@@ -68,15 +70,28 @@ export class Mira {
 }
 
 // ---- Playable Mira: same interface the Player uses for Vann's Hero3D (play / update / set / mesh), but her weapon is the sword ----
-// Her own clips (idle, run) play natively. Jump = Vann's "air" pose and the sword swing = the mannequin's "slash" clip, both BAKED onto her skeleton at load time
-// (retarget.ts), so they are plain clips and crossfade like any other. The sword is only drawn while she swings (it follows the baked "SwordGrip" node).
-const SLASH_SPEED = 2.0;                                          // the slash clip is 1.5 s; played at 2x the swing takes 0.77 s, the blade crosses the front at ~0.23 s
+// Her own clips (idle, run) play natively. Jump = Vann's "air" pose; the sword attacks = the mannequin's slash / combo / heavy / dash clips. All of them are BAKED onto her skeleton
+// at load time (retarget.ts), so they are plain clips and crossfade like any other. The sword is only drawn while she attacks (it follows the baked "SwordGrip" node).
+// Attacks (see ATTACKS): tap = slash -> tap again = combo -> tap again = heavy finisher (then it starts over); run + attack = dash slash. Each swing spawns an arc effect (slashfx.ts)
+// and "hits" that the Player turns into Bullets.slash (the actual damage), at the moments the blade crosses the front in the clip.
+type Hit = { t: number; skin: number; a0: number; a1: number; size: number; n: number; reach: number; sx?: number; sy?: number; dy?: number; shake?: number };   // t = seconds into the ORIGINAL clip; n = damage; dy = effect height offset
+const ATTACKS: Record<string, { clip: string; speed: number; hits: Hit[]; next?: string; lunge?: number }> = {
+  slash: { clip: 'slash', speed: 2.0, next: 'combo', hits: [{ t: 0.43, skin: SKIN.purple, a0: 1.0, a1: -0.9, size: 0.22, n: 2, reach: 2.4 }] },
+  combo: { clip: 'combo', speed: 1.8, next: 'heavy', hits: [
+    { t: 0.22, skin: SKIN.ice, a0: -0.8, a1: 0.5, size: 0.2, n: 1, reach: 2.4, dy: -0.3 }, { t: 0.72, skin: SKIN.purple, a0: 0.5, a1: -0.7, size: 0.22, n: 2, reach: 2.6, dy: -0.2 },
+    { t: 1.53, skin: SKIN.orange, a0: 1.4, a1: -0.5, size: 0.25, n: 2, reach: 2.6 }] },
+  heavy: { clip: 'heavy', speed: 1.7, hits: [
+    { t: 0.47, skin: SKIN.orange, a0: -0.7, a1: 0.6, size: 0.24, n: 2, reach: 3, dy: -0.3 }, { t: 1.13, skin: SKIN.purple, a0: 0.9, a1: -0.6, size: 0.24, n: 2, reach: 3 },
+    { t: 1.78, skin: SKIN.orange, a0: -0.5, a1: 0.7, size: 0.27, n: 2, reach: 3.2, dy: -0.3 }, { t: 2.55, skin: SKIN.orange, a0: 1.5, a1: -0.6, size: 0.36, n: 4, reach: 3.6, shake: 0.5 }] },
+  dash: { clip: 'dash', speed: 1.8, lunge: 9, hits: [{ t: 0.30, skin: SKIN.blueStreak, a0: 0.1, a1: -0.15, size: 0.3, sx: 1.4, sy: 0.5, n: 3, reach: 3.2, dy: -0.4 }] },
+};
 export class MiraHero {
-  mesh = new THREE.Group(); ready = false; aim = 0; hitDelay = 0.23; swingTime = 1.53 / SLASH_SPEED;      // hitDelay: seconds after attack() when the blade connects
-  private fall = new THREE.Group(); private mixer?: THREE.AnimationMixer; private acts: Record<string, THREE.AnimationAction> = {}; private cur = ''; private want = 'idle'; private yaw = 0;
-  private deadT = 0; private flash = 0; private atkT = 0; private grip = new THREE.Group(); private mats: { m: THREE.MeshStandardMaterial; e: THREE.Color }[] = [];
-  constructor(scene: THREE.Scene, base = 'models/') {
-    this.mesh.add(this.fall); scene.add(this.mesh); this.grip.name = 'SwordGrip'; this.grip.visible = false;
+  mesh = new THREE.Group(); ready = false; aim = 0;
+  private fall = new THREE.Group(); private mixer?: THREE.AnimationMixer; private acts: Record<string, THREE.AnimationAction> = {}; private cur = ''; private want = 'idle'; private yaw = 0; private face = 1;
+  private deadT = 0; private flash = 0; private grip = new THREE.Group(); private mats: { m: THREE.MeshStandardMaterial; e: THREE.Color }[] = [];
+  private slashFx: SlashFx; private atk?: { name: string; t: number; fired: number; queued: boolean }; private chainNext = 'slash'; private idle = 9; private prev = false; private out: { n: number; reach: number; skin: number; shake?: number }[] = []; private k = 0;
+  constructor(private scene: THREE.Scene, base = 'models/') {
+    this.mesh.add(this.fall); scene.add(this.mesh); this.grip.name = 'SwordGrip'; this.grip.visible = false; this.slashFx = new SlashFx(scene, base);
     const L = (u: string) => new Promise<any>((res, rej) => new GLTFLoader().load(base + u, res, undefined, rej));
     Promise.all([L('sakura_recolored.glb'), L('sword_anims.glb'), L('vann_anims.glb'), L('stylized_sword.glb')]).then(([mira, mannequin, vann, sw]) => {
       const m = mira.scene as THREE.Object3D; m.rotation.y = Math.PI / 2; m.scale.setScalar(SCALE); this.fall.add(m);
@@ -87,34 +102,60 @@ export class MiraHero {
       const F = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
       const clips: THREE.AnimationClip[] = [...(mira.animations as THREE.AnimationClip[])];
       clips.push(bake(rtV, mixV, (vann.animations as THREE.AnimationClip[]).find(c => c.name === 'air')!, 'air'));
-      clips.push(bake(rtM, mixM, (mannequin.animations as THREE.AnimationClip[]).find(c => c.name === 'slash')!, 'slash', 30, push => { rtM.handFrame('r', GRIP, F); F.multiply(BASIS).decompose(p, q, sc); push('SwordGrip', p, q); }));
+      for (const [name, d] of Object.entries(ATTACKS)) clips.push(bake(rtM, mixM, (mannequin.animations as THREE.AnimationClip[]).find(c => c.name === d.clip)!, name, 30, push => { rtM.handFrame('r', GRIP, F); F.multiply(BASIS).decompose(p, q, sc); push('SwordGrip', p, q); }));
       rtM.reset(); mq.removeFromParent(); vn.removeFromParent();
       this.mixer = new THREE.AnimationMixer(m); for (const c of clips) this.acts[c.name] = this.mixer.clipAction(c);
-      this.acts.slash.setLoop(THREE.LoopOnce, 1); this.acts.slash.clampWhenFinished = true; this.acts.slash.timeScale = SLASH_SPEED; if (this.acts.run) this.acts.run.timeScale = 1.3;
+      for (const [name, d] of Object.entries(ATTACKS)) { const a = this.acts[name]; a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.timeScale = d.speed; }
+      if (this.acts.run) this.acts.run.timeScale = 1.3;
       this.ready = true; this.go('idle', 0);
     }).catch(e => console.warn('mira3d: could not load', e));
   }
-  /** Player's clip names: idle / run / jump / shootAir / shootRun / shootStand / hurt / death. Only the locomotion matters here; attacking is attack(). */
+  /** Player's clip names: idle / run / jump / shootAir / shootRun / shootStand / hurt / death. Only the locomotion matters here; attacking is drive(). */
   play(name: string, _loop = true) { this.want = name; if (name === 'death' && !this.deadT) this.deadT = 1e-4; if (name === 'hurt') this.flash = 0.25; }
-  /** Swing the sword. */
-  attack() {
-    if (!this.ready || this.atkT > 0 || this.deadT) return; this.atkT = this.swingTime;
-    if (this.cur !== 'slash') this.acts[this.cur]?.fadeOut(0.05); this.acts.slash.reset().fadeIn(0.05).play(); this.cur = 'slash';
+  get attacking() { return !!this.atk; }
+  /** forward speed while lunging (dash slash), else 0 */
+  get lunge() { const a = this.atk; return a && ATTACKS[a.name].lunge && a.t < 0.35 ? ATTACKS[a.name].lunge! : 0; }
+  /** A sword hit landed on something at (x, y): a pair of crossing glowing arcs on it + sparks (called by Player for every hit that connected). */
+  impact(x: number, y: number, dir: number, skin: number) {
+    const big = skin === SKIN.orange, a = this.k++ % 2 ? 0.95 : -0.95, col = skin === SKIN.orange ? new THREE.Color(3, 1.5, 0.3) : skin === SKIN.ice || skin === SKIN.blueStreak ? new THREE.Color(0.6, 1.6, 3) : new THREE.Color(2.4, 0.7, 3);
+    this.slashFx.spawn(skin, x, y, dir, { a0: a, a1: -a * 0.45, size: big ? 0.2 : 0.16, life: 0.24, z: 0.9, power: 1.8 });
+    fx.burst(x, y, col, big ? 16 : 10, 5.5, 2, 9, 0.45);
   }
-  get attacking() { return this.atkT > 0; }
+  /** The damage events of this frame: Player turns each into Bullets.slash (n hits, reach tiles). */
+  takeHits() { const o = this.out; this.out = []; return o; }
+  private dur(name: string) { return (this.acts[name]?.getClip().duration ?? 1) / ATTACKS[name].speed; }
+  private start(name: string) {
+    this.atk = { name, t: 0, fired: 0, queued: false }; const a = this.acts[name]; if (this.cur !== name) this.acts[this.cur]?.fadeOut(0.06); a.reset().fadeIn(0.06).play(); this.cur = name;
+  }
+  /** Call once per frame with the attack button state. Chain: slash -> combo -> heavy; tap again while swinging (or keep it held) to continue; run + attack = dash. */
+  drive(dt: number, fire: boolean, ground: boolean, fast: boolean) {
+    const press = fire && !this.prev; this.prev = fire; if (!this.ready || this.deadT) return;
+    const a = this.atk;
+    if (a) { if (fire && (press || a.t > this.dur(a.name) * 0.6) && a.t > this.dur(a.name) * 0.25 && ATTACKS[a.name].next && ground) a.queued = true; return; }
+    this.idle += dt; if (!fire) return;
+    this.start(!ground ? 'slash' : fast ? 'dash' : this.idle < 0.5 ? this.chainNext : 'slash');
+  }
   private go(name: string, fade = 0.12) {
     const a = this.acts[name]; if (!a || name === this.cur) return;
     a.reset().fadeIn(fade).play(); this.acts[this.cur]?.fadeOut(fade); this.cur = name;
   }
   update(dt: number) {
     if (!this.ready) return;
-    if (this.atkT > 0) this.atkT -= dt;
+    const p = this.mesh.position;
+    const a = this.atk;
+    if (a) {
+      a.t += dt; const d = ATTACKS[a.name];
+      while (a.fired < d.hits.length && a.t >= d.hits[a.fired].t / d.speed) {                       // the blade crosses the front: arc effect + damage
+        const h = d.hits[a.fired++]; this.out.push({ n: h.n, reach: h.reach, skin: h.skin, shake: h.shake });      // the arc effect is NOT drawn here: it appears on whatever the hit lands on (impact())
+      }
+      if (a.t >= this.dur(a.name)) { this.atk = undefined; this.idle = 0; this.chainNext = d.next ?? 'slash'; if (a.queued) this.start(this.chainNext); }   // not queued: a tap within 0.5 s still continues the chain
+    }
     const w = this.want, loco = w === 'jump' || w === 'shootAir' ? 'air' : w === 'run' || w === 'shootRun' ? 'run' : 'idle';
-    this.go(this.atkT > 0 ? 'slash' : loco, 0.12);
-    this.grip.visible = this.cur === 'slash';
-    this.mixer!.update(dt);
+    if (!this.atk) this.go(loco, 0.12);
+    this.grip.visible = !!this.atk || (this.cur in ATTACKS);
+    this.mixer!.update(dt); this.slashFx.update(dt);
     if (this.deadT) { this.deadT += dt; const k = Math.min(1, this.deadT / 0.5); this.fall.rotation.z = k * Math.PI / 2; this.fall.position.y = 0.2 * k; this.mixer!.timeScale = 1 - k; }
     this.flash -= dt; const f = this.flash > 0; for (const { m, e } of this.mats) m.emissive.setRGB(f ? 0.9 : e.r, f ? 0.1 : e.g, f ? 0.1 : e.b);
   }
-  set(x: number, y: number, z: number, face: number) { this.mesh.position.set(x, y, z); this.yaw += ((face > 0 ? 0 : Math.PI) - this.yaw) * 0.25; this.mesh.rotation.y = this.yaw; }
+  set(x: number, y: number, z: number, face: number) { this.face = face >= 0 ? 1 : -1; this.mesh.position.set(x, y, z); this.yaw += ((face > 0 ? 0 : Math.PI) - this.yaw) * 0.25; this.mesh.rotation.y = this.yaw; }
 }

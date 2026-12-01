@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { makeComposer, GRADE } from './grade';
-import { NIGHT, LEVEL, THEME, SNOW, MONSTERS, CHAR } from './theme';
+import { NIGHT, LEVEL, THEME, SNOW, MONSTERS, CHAR, MODE } from './theme';
 import { Snow } from './snow';
 import { Mira } from './mira3d';
 import { Ambient } from './ambient';
@@ -81,12 +81,13 @@ const $ = (id: string) => document.getElementById(id)!;
 const msg = (t: string) => { $('msg').style.display = 'flex'; $('msg').innerHTML = '<div>' + t + '</div>'; };
 // ---- menu / pause flow: the game starts on the title menu (world frozen behind it); `sky_auto` = skip the title after Retry / Restart
 let paused = true, started = false, saveT = 0, overT = 0;
-const cinOn = () => settings.cinematics !== false && !qs.has('nocine');          // Settings toggle / ?nocine in the address
+const cinOn = () => MODE === 'story' && settings.cinematics !== false && !qs.has('nocine');          // cinematics only exist in story mode          // Settings toggle / ?nocine in the address
 const gamePose = () => ({ x: camX, y: camY, z: 17, lx: camX, ly: camY - 0.5 });
 let defeatCine = false;
 const play = () => { menu.close(); paused = false; if (!started) { started = true; stats.games++; save(); if (cinOn() && cpIdx === 0 && !cine.seen('intro' + LEVEL)) { cine.mark('intro' + LEVEL); cine.play(scenes.intro(LEVEL, player), { start: gamePose(), hp: player.hp, fade: true }); } } };
 const reloadAuto = () => { sessionStorage.setItem('sky_auto', '1'); save(); location.reload(); };
 menu.on.play = play; menu.on.resume = () => { menu.close(); paused = false; };
+menu.on.mode = m => { sessionStorage.setItem('sky_mode', m); sessionStorage.removeItem('sky_cp'); if (m === 'story') settings.level = 1; cine.forget(); reloadAuto(); };   // story starts at level 1 with its intro
 menu.on.restart = reloadAuto; menu.on.newGame = () => { sessionStorage.removeItem('sky_cp'); cine.forget(); reloadAuto(); };
 // pick a level (Settings) or move on after a win: remember it, start it fresh (auto = skip the title screen)
 menu.on.level = (n, auto) => {
@@ -131,7 +132,7 @@ const clock = new THREE.Clock();
     if (mini && MAP.mini) { score += mini.update(dt, player, bul, lvl, hz);
       if (mini.st === 'defeat' && !miniCine) { miniCine = true; if (cinOn()) cine.play(scenes.bossDefeat(LEVEL, () => mini.aimPoint(), true), { start: gamePose(), hp: player.hp }); }
       if (mini.dead && !miniOpen) { miniOpen = true; lvl.open(MAP.mini.gate); $('boss').style.display = 'none'; say('THE GATE IS OPEN'); audio.sfx('boom', 0.8); fx.shake(0.8); } }
-    if (!boss.active && player.x > MAP.arenaX + 8) { if (LEVEL === 3 && CHAR !== 'mira' && !mira) mira = new Mira(scene); boss.active = true; boss.next(player); $('boss').style.display = 'block'; cpIdx = flags.length + 1; respawn = { x: MAP.arenaX + 10, y: 3 }; sessionStorage.setItem('sky_cp', String(cpIdx));
+    if (!boss.active && player.x > MAP.arenaX + 8) { if (LEVEL === 3 && CHAR !== 'mira' && cinOn() && !mira) mira = new Mira(scene); boss.active = true; boss.next(player); $('boss').style.display = 'block'; cpIdx = flags.length + 1; respawn = { x: MAP.arenaX + 10, y: 3 }; sessionStorage.setItem('sky_cp', String(cpIdx));
       if (cinOn() && !cine.seen('boss' + LEVEL)) { cine.mark('boss' + LEVEL); cine.play(scenes.bossReveal(LEVEL, player, () => boss.aimPoint()), { start: gamePose(), hp: player.hp }); } }
     score += boss.update(dt, player, bul, lvl, hz);
     if (boss.st === 'defeat' && !defeatCine) { defeatCine = true; if (cinOn()) cine.play(scenes.bossDefeat(LEVEL, () => boss.aimPoint()), { start: gamePose(), hp: player.hp }); } hz.update(dt, player, lvl); lvl.update(dt);
@@ -139,10 +140,10 @@ const clock = new THREE.Clock();
     if (player.y < -8) { player.hp--; player.x = safe.x - Math.sign(player.vx || 1) * 1.2; player.y = safe.y; player.vy = 0; player.inv = 1.2; }     // fell: back to the last firm ground (not the start)
     if (player.hp <= 0) { over = true; audio.lose(); stats.deaths++; stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = 1.3; }
     if (boss.dead && LEVEL === 3 && mira?.ready && cinOn() && !ending) { ending = true; finale(); }
-    if (boss.dead && !(ending && !endingDone)) { over = true; if (LEVEL === 3) stats.mira = true; stats.wins++; if (LEVEL < 3) stats.unlocked = Math.max(stats.unlocked, LEVEL + 1); stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = ending ? 0.5 : 1.8; sessionStorage.removeItem('sky_cp'); }
+    if (boss.dead && !(ending && !endingDone)) { over = true; if (LEVEL === 3 && MODE === 'story') stats.mira = true; /* only the story mode unlocks Mira */ stats.wins++; if (LEVEL < 3) stats.unlocked = Math.max(stats.unlocked, LEVEL + 1); stats.best = Math.max(stats.best, score); stats.bestDate = new Date().toLocaleDateString(); save(); overT = ending ? 0.5 : 1.8; sessionStorage.removeItem('sky_cp'); }
   }
   if (over && player.hp <= 0) player.animOnly(dt, lvl);
-  if (over && overT > 0 && (overT -= dt) <= 0) menu.open(player.hp <= 0 ? 'over' : 'win', { score, level: LEVEL });
+  if (over && overT > 0 && (overT -= dt) <= 0) menu.open(player.hp <= 0 ? 'over' : 'win', { score, level: LEVEL, story: MODE === 'story' });
   if (menu.isOpen) cine.stop();
   ($('hp').firstChild as HTMLElement).style.width = Math.max(0, player.hp / 5 * 100) + '%';
   { const b = fighting(); ($('boss').firstChild as HTMLElement).style.width = (b.shieldHp > 0 ? b.shieldHp / 14 * 50 + 50 : b.hp / 30 * 50) + '%'; }

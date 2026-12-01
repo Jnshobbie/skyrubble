@@ -1,5 +1,5 @@
 import { fx, SHAKE_SCALE } from './fx';
-import { LEVEL } from './theme';
+import { LEVEL, MODE } from './theme';
 // Title / pause / game-over / win menu (HTML overlay over the live, blurred game), plus persistent Record stats and Settings (localStorage).
 // The game (main.ts) only calls menu.open(kind, ...) and fills menu.on.* callbacks.
 export type Stats = { games: number; time: number; score: number; kills: number; deaths: number; best: number; bestDate: string; cp: number; wins: number; unlocked: number; mira?: boolean };
@@ -39,25 +39,33 @@ const pauseBtn = document.body.appendChild(document.createElement('button')); pa
 type Kind = 'title' | 'pause' | 'over' | 'win';
 export const menu = {
   isOpen: false,
-  on: { play: () => {}, resume: () => {}, restart: () => {}, newGame: () => {}, quit: () => {}, pause: () => {}, level: (_n: number, _auto?: boolean) => {} },
-  open(kind: Kind, info: { score?: number; cp?: number; level?: number; cps?: number } = {}) { this.isOpen = true; document.body.classList.add('menu'); root.style.display = 'flex'; this.screen(kind, info); },
+  on: { play: () => {}, resume: () => {}, restart: () => {}, newGame: () => {}, quit: () => {}, pause: () => {}, level: (_n: number, _auto?: boolean) => {}, mode: (_m: 'story' | 'play') => {} },
+  open(kind: Kind, info: { score?: number; cp?: number; level?: number; cps?: number; story?: boolean } = {}) { this.isOpen = true; document.body.classList.add('menu'); root.style.display = 'flex'; this.screen(kind, info); },
   close() { this.isOpen = false; document.body.classList.remove('menu'); root.style.display = 'none'; },
-  screen(kind: Kind, info: { score?: number; cp?: number; level?: number; cps?: number } = {}) {
+  screen(kind: Kind, info: { score?: number; cp?: number; level?: number; cps?: number; story?: boolean } = {}) {
     const P = document.createElement('div'); P.className = 'm-panel';
     const title = (t: string, sub = '') => { const d = document.createElement('div'); d.className = 'm-title'; d.textContent = t; P.appendChild(d); if (sub) { const s = document.createElement('div'); s.className = 'm-sub'; s.textContent = sub; P.appendChild(s); } };
     const btn = (label: string, cls: string, fn: () => void) => { const b = document.createElement('button'); b.className = 'm-btn ' + cls; b.textContent = label; b.onclick = fn; P.appendChild(b); return b; };
     const back = () => this.screen(kind, info);
     if (kind === 'title') {
-      title('SKYRUBBLE', 'LEVEL ' + (info.level ?? 1)); const cp = info.cp ?? 0;
-      btn(cp > (info.cps ?? 3) ? 'CONTINUE (BOSS FIGHT)' : cp > 0 ? `CONTINUE (CHECKPOINT ${cp})` : 'PLAY', 'g', () => this.on.play());
-      if (cp > 0) btn('NEW GAME', 'y', () => this.on.newGame());
-      btn('SELECT', 'b', () => this.select(back));
+      const story = MODE === 'story', lv = info.level ?? 1; title('SKYRUBBLE', (story ? 'STORY MODE  \u00B7  ' : '') + 'LEVEL ' + lv); const cp = info.cp ?? 0;
+      const cont = cp > (info.cps ?? 3) ? 'CONTINUE (BOSS FIGHT)' : cp > 0 ? `CONTINUE (CHECKPOINT ${cp})` : '';
+      if (story) {                                                           // story mode: the levels in order, with the cutscenes; Mira is unlocked at the end
+        btn(cont ? cont.replace('CONTINUE', 'CONTINUE STORY') : lv > 1 ? 'CONTINUE STORY' : 'START STORY', 'g', () => this.on.play());
+        if (cp > 0) btn('NEW STORY', 'y', () => this.on.mode('story'));
+        btn('PLAY GAME', 'b', () => this.on.mode('play'));
+      } else {                                                               // normal game: as before, no cutscenes
+        btn(cont || 'PLAY GAME', 'g', () => this.on.play());
+        if (cp > 0) btn('NEW GAME', 'y', () => this.on.newGame());
+        btn('STORY MODE', 'y', () => this.on.mode('story'));
+        btn('SELECT', 'b', () => this.select(back));
+      }
     } else if (kind === 'pause') { title('PAUSED'); btn('RESUME', 'g', () => this.on.resume()); btn('RESTART', 'y', () => this.on.restart()); }
     else if (kind === 'over') { title('GAME OVER', 'SCORE ' + (info.score ?? 0)); btn('RETRY', 'g', () => this.on.restart()); }
     else {
       const lv = info.level ?? 1; title(`LEVEL ${lv} CLEARED!`, 'SCORE ' + (info.score ?? 0));
       if (lv < 3) { const u = document.createElement('div'); u.className = 'm-sub'; u.textContent = `LEVEL ${lv + 1} UNLOCKED`; P.appendChild(u); btn(`CONTINUE TO LEVEL ${lv + 1}`, 'g', () => this.on.level(lv + 1, true)); btn(`RESTART LEVEL ${lv}`, 'y', () => this.on.level(lv, true)); }
-      else btn('PLAY AGAIN', 'g', () => this.on.level(lv, true));
+      else { if (info.story) { const u = document.createElement('div'); u.className = 'm-sub'; u.textContent = 'STORY COMPLETE  \u00B7  MIRA UNLOCKED'; P.appendChild(u); } btn('PLAY AGAIN', 'g', () => this.on.level(lv, true)); }
     }
     btn('RECORD', 'b', () => this.record(back)); btn('SETTINGS', kind === 'title' || kind === 'pause' ? 'y' : 'b', () => this.settings(back));
     btn(kind === 'title' ? 'QUIT' : 'MAIN MENU', 'r', () => this.on.quit());
